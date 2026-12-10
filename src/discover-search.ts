@@ -140,8 +140,18 @@ export function extractSeedTerms(html: string, opts: { limit?: number } = {}): s
 
 /** 把模板里的 `{q}` 换成编码后的查询词 */
 export function buildSearchUrl(base: string, template: string, term: string): string {
+  // 契约：模板里**必须**有 {q} 占位符（2026-12-10 修）。
+  // 表单型探测命中的 `template` 是**标签**（如 `form[query]`）而不是 URL 模板，旧实现
+  // 把它原样接在 base 后面，产出 https://arxiv.org/list/cs.AI/recentform:form[query]
+  // 这种垃圾 URL——线上实测每次扫描白跑 5–6 次 400 请求、多花约 12 秒、并往 errors
+  // 灌假错误。⇒ 违约就**响亮抛错**，由调用方按「这条路不可用」处理，绝不静默拼无效 URL。
+  if (!template.includes('{q}')) {
+    throw new Error(`模板不含 {q} 占位符（${template}）——它可能是表单标记而非 URL 模板，不支持换词扩展`)
+  }
   const b = base.replace(/\/+$/, '')
-  return b + template.replace('{q}', encodeURIComponent(term))
+  // 模板已是绝对 URL 时不能再加 base（否则拼成 https://ahttps://b/...）
+  const tpl = /^https?:\/\//i.test(template) ? template : b + template
+  return tpl.replace('{q}', encodeURIComponent(term))
 }
 
 /**

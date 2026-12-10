@@ -377,7 +377,12 @@ export async function discoverSite(baseUrl: string, opts: SiteOpts = {}): Promis
   }
 
   // ③ BFS 爬取
-  const queue: Array<{ url: string; depth: number }> = [{ url: base + '/', depth: 0 }]
+  // 起点用 base 原样，**不再强加尾斜杠**（2026-12-10 修）：
+  // 旧写法 `base + '/'` 隐含假设「baseUrl 一定是站点根」。传带路径的 URL 时
+  // 会拼成 https://arxiv.org/list/cs.AI/recent/ ⇒ 实测 404，整站发现直接 0 页
+  // （fetch 0 / failed 1 / discovered 0）。根路径不受影响：无尾斜杠的
+  // https://arxiv.org 由 HTTP 自行规范化，实测 200。
+  const queue: Array<{ url: string; depth: number }> = [{ url: base, depth: 0 }]
   const seen = new Set<string>()
   const perColumn = new Map<string, number>()
   while (queue.length > 0 && fetched < maxPages) {

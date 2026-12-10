@@ -184,7 +184,18 @@ export async function fetchRobots(
   opts: RetryOpts = {},
 ): Promise<{ raw?: string; sitemaps: string[]; disallow: string[]; error?: string }> {
   const base = baseUrl.replace(/\/+$/, '')
-  const r = await getWithRetry(`${base}/robots.txt`, { timeoutMs: 15000, retries: 1, ...opts })
+  // robots.txt 按协议住在 **origin 根**（RFC 9309 §2.1），不在子路径下。
+  // 旧写法 `${base}/robots.txt` 在传带路径的 URL 时会请求
+  // https://arxiv.org/list/cs.AI/recent/robots.txt ⇒ 实测 404 ⇒ 礼貌规则**静默失效**
+  // （不是「该站没提供」，是「取错了地方」）。origin 取不到时退回 base。
+  const origin = (() => {
+    try {
+      return new URL(baseUrl).origin
+    } catch {
+      return base
+    }
+  })()
+  const r = await getWithRetry(`${origin}/robots.txt`, { timeoutMs: 15000, retries: 1, ...opts })
   if (r.error || !r.text) return { sitemaps: [], disallow: [], error: r.error ?? '空响应' }
   const text = r.text
   // 反爬/网关页伪装成 200 的情形：robots.txt 不该是 HTML
@@ -233,16 +244,30 @@ export async function probeSitemaps(
 ): Promise<{ probes: SitemapProbe[]; firstText?: string; firstUrl?: string }> {
   const base = baseUrl.replace(/\/+$/, '')
   const maxProbe = opts.maxProbe ?? 5
+  // sitemap 的「协议位置」在 origin 根；robots 给的相对线索也按 origin 解析
+  // （robots.txt 自己就住在 origin 根）。子路径站点另在下面补一条 origin 兜底。
+  const origin = (() => {
+    try {
+      return new URL(baseUrl).origin
+    } catch {
+      return base
+    }
+  })()
   const candidates: string[] = []
   for (const h of hints) {
     if (!h) continue
     try {
-      candidates.push(new URL(h, base + '/').toString())
+      // 相对线索按 origin 解析（robots.txt 自己就住在 origin 根，RFC 9309 §2.1）；
+      // 旧写法 base + '/' 会把相对 sitemap 拼到子路径下。
+      candidates.push(new URL(h, origin + '/').toString())
     } catch {
       /* 线索非法就跳过，不静默当作没有 */
     }
   }
   for (const g of SITEMAP_GUESSES) candidates.push(`${base}/${g}`)
+  // 子路径站点：站点级 sitemap 通常在 origin 根，补一条兜底。
+  // 根站点（base === origin）不重复加 ⇒ 与旧行为逐字一致，不给常见场景加请求。
+  if (base !== origin) candidates.push(`${origin}/sitemap.xml`)
   const uniq = [...new Set(candidates)].slice(0, maxProbe)
   const probes: SitemapProbe[] = []
   let firstText: string | undefined

@@ -164,3 +164,27 @@ test('formToProbeUrl：查询词被 URL 编码进第一个输入框名', () => {
 test('formToProbeUrl：退化输入（无 inputs）返回 null，不抛', () => {
   assert.equal(formToProbeUrl({ action: 'https://x/', method: 'get', inputs: [], likely: true, basis: '' }, 'a'), null)
 })
+
+// ── buildSearchUrl 的模板契约（2026-12-10 修：标签被当模板，拼出垃圾 URL）────────────
+// 尸体样本：表单型探测命中的 `template` 是**标签**（`form[query]`），不是 URL 模板。
+// 旧实现把它原样接在 base 后面 ⇒ `https://arxiv.org/list/cs.AI/recentform:form[query]`，
+// 线上实测每次扫描白跑 5–6 次 400 请求（多花约 12 秒）并往 errors 里灌假错误。
+
+test('buildSearchUrl：合法模板正常拼接（保底——修完之后老路径一个字都不许变）', () => {
+  assert.equal(
+    buildSearchUrl('https://x.edu.cn', '/search?q={q}', '睡眠'),
+    'https://x.edu.cn/search?q=' + encodeURIComponent('睡眠'),
+  )
+})
+
+test('buildSearchUrl：模板不含 {q} ⇒ 抛错，绝不拼出垃圾 URL（尸体：form[query]）', () => {
+  // 这具尸体就是线上实测的形状：base 是带路径的列表页，标签被当成路径接了上去
+  assert.throws(
+    () => buildSearchUrl('https://arxiv.org/list/cs.AI/recent', 'form:form[query]', 'agent'),
+    /不含 \{q\}/,
+  )
+})
+
+test('buildSearchUrl：模板已是绝对 URL ⇒ 不重复加 base', () => {
+  assert.equal(buildSearchUrl('https://x.edu.cn', 'https://y.com/s?q={q}', 'a'), 'https://y.com/s?q=a')
+})

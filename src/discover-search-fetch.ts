@@ -166,7 +166,15 @@ export async function expandViaSearch(
   const seen = new Set<string>()
 
   for (const term of terms) {
-    const url = buildSearchUrl(base, opts.template, term)
+    let url = ''
+    try {
+      url = buildSearchUrl(base, opts.template, term)
+    } catch (e) {
+      // 模板违约（如表单标签 `form[query]` 被当模板）⇒ 换词扩展这条路整体不可用。
+      // 对**所有**词都成立，所以记一条就 break，不逐词重复刷同一句。
+      errors.push(e instanceof Error ? e.message : String(e))
+      break
+    }
     let html = ''
     try {
       html = await httpGet(url, { timeoutMs })
