@@ -11,7 +11,7 @@
  *   ⑤ 上界控制（maxPages/maxDepth）⑥ 礼貌延迟
  */
 
-import { httpGet, sleep } from './util.js'
+import { httpGet, sleep, stripTags } from './util.js'
 import {
   extractDiscoveryLinks,
   isAttachment,
@@ -65,6 +65,12 @@ export interface SiteDiscovery {
    * （含公开工具 `discover_site`）逐字不变。
    */
   times: Record<string, FoundTime>
+  /**
+   * 页面标题（2026-12-10 · lh-077e4438）：url → title，**抽到的才有键**。
+   * 与 `times` 同形态（并列、不合并成对象数组），零破坏既有调用方。
+   * 空对象 = 一个都没抽到——那是如实结果，不是缺陷。
+   */
+  titles: Record<string, string>
   /** feed URL */
   feeds: string[]
   /** 实测读数 */
@@ -243,6 +249,36 @@ function isSameSite(a: string, b: string): boolean {
 }
 
 /** 从 HTML 抽「下一页」候选（中英文 + 常见数字分页模式） */
+/**
+ * 从页面 HTML 抽标题（2026-12-10 · lh-077e4438 事故驱动）。
+ *
+ * 为什么要有它：站点发现此前只收 URL、不抽标题，于是 intel 的「待判」清单里塞满了
+ * 没有任何内容的裸地址——判据「与手上的事有没有交集」对它们根本无从开始
+ * （实测 SUES 两个目标 281 行，有标题 0 条）。
+ *
+ * 三级退化，按「显式声明的标题优先」排：
+ *   ① `og:title` —— 站点自己声明「这是内容标题」，比 <title> 可靠（<title> 常带站名后缀）
+ *   ② `<title>` —— 标准字段，通常一定有
+ *   ③ 首个 `<h1>` —— 前两者都空时兜底（有些单页站 title 是空的）
+ *
+ * 抽不到返回 `null`，**不返回空串**：调用方据此决定不写键。
+ * 「没抽到」与「标题为空」是两件事——前者上层如实显示无标题，后者才是数据缺陷。
+ */
+export function extractTitle(html: string): string | null {
+  const tryOne = (re: RegExp): string | null => {
+    const m = html.match(re)
+    if (!m?.[1]) return null
+    const t = stripTags(m[1]).slice(0, 200).trim()
+    return t === '' ? null : t
+  }
+  return (
+    tryOne(/<meta[^>]+property=["']og:title["'][^>]*content=["']([^"']{1,400})["']/i)
+    ?? tryOne(/<meta[^>]+content=["']([^"']{1,400})["'][^>]*property=["']og:title["']/i)
+    ?? tryOne(/<title[^>]*>([\s\S]{0,400}?)<\/title>/i)
+    ?? tryOne(/<h1[^>]*>([\s\S]{0,400}?)<\/h1>/i)
+  )
+}
+
 export function extractPagination(html: string, baseUrl: string): string[] {
   const out: string[] = []
   const re = /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]{0,40}?)<\/a>/gi
@@ -302,6 +338,7 @@ export async function discoverSite(baseUrl: string, opts: SiteOpts = {}): Promis
   const feeds = new Set<string>()
   /** 页面/附件时间（2026-10-17）：url → `{ at, from }`。**抽到的才有键**（缺省即「时间未知」） */
   const times = new Map<string, FoundTime>()
+  const titles = new Map<string, string>()
   const byExt: Record<string, number> = {}
   let fetched = 0
   let failed = 0
@@ -366,6 +403,10 @@ export async function discoverSite(baseUrl: string, opts: SiteOpts = {}): Promis
     // 抽不到就不写键（上层渲染「时间未知」），绝不用抓取时刻冒充。
     const pageTime = extractPublishedAt(html)
     if (pageTime) times.set(url, pageTime)
+    // 页面标题（2026-12-10 · lh-077e4438）：同一个 html 顺手抽，**不额外发请求**。
+    // 抽不到就不写键（上层如实显示无标题），不拿 URL 路径冒充标题。
+    const pageTitle = extractTitle(html)
+    if (pageTitle) titles.set(url, pageTitle)
     if (depth === 0 && !homeHtml) homeHtml = html
 
     // ④ 站内搜索扩展（Harnessing the Deep Web 迁移）：爬满 5 页后做一次，**只做一次**
@@ -520,6 +561,9 @@ export async function discoverSite(baseUrl: string, opts: SiteOpts = {}): Promis
     // 页面/附件时间（2026-10-17）：转普通对象（可 JSON 序列化）。
     // 空对象 = 一个都没抽到——那是**如实结果**（上层渲染「时间未知」），不是缺陷。
     times: Object.fromEntries(times),
+    // 页面标题（2026-12-10 · lh-077e4438）：同 times 的口径——空对象 = 一个都没抽到，
+    // 是如实结果不是缺陷。
+    titles: Object.fromEntries(titles),
     stats: {
       fetched, failed, maxDepthReached, byExt,
       // CRATOR 三指标（2026-10-16 迁移）：失败率 / 吞吐 / 耗时——此前只有发现数，无这些口径
@@ -536,8 +580,14 @@ export async function discoverSite(baseUrl: string, opts: SiteOpts = {}): Promis
 /** 把站点发现结果折成统一的可发现项（便于与多源 URL 发现合流） */
 export function siteToDiscovered(site: SiteDiscovery): DiscoveredUrl[] {
   const items: DiscoveredUrl[] = []
-  for (const u of site.pages) items.push({ url: u, source: 'crawl' })
-  for (const u of site.attachments) items.push({ url: u, source: 'crawl-attachment' })
-  for (const u of site.feeds) items.push({ url: u, source: 'crawl-feed' })
+  // 标题（2026-12-10 · lh-077e4438）：抽到才带键——缺省 = 没抽到，
+  // 上层如实显示无标题，不拿 URL 路径冒充。可选链是对旧对象的运行时防御。
+  const titleOf = (u: string): { title?: string } => {
+    const t = site.titles?.[u]
+    return t !== undefined && t !== '' ? { title: t } : {}
+  }
+  for (const u of site.pages) items.push({ url: u, source: 'crawl', ...titleOf(u) })
+  for (const u of site.attachments) items.push({ url: u, source: 'crawl-attachment', ...titleOf(u) })
+  for (const u of site.feeds) items.push({ url: u, source: 'crawl-feed', ...titleOf(u) })
   return normalizeDiscovered(items)
 }
